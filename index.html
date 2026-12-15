@@ -159,7 +159,17 @@ button{font:inherit;color:inherit;border:0;cursor:pointer}
 
   <section>
     <h3>목소리 (TTS)</h3>
-    <label>목소리</label>
+    <label>ElevenLabs API 키 (선택, 이 기기에만 저장)</label>
+    <input type="password" data-s="elKey" autocomplete="off" placeholder="비워 두면 기기 내장 목소리 사용">
+    <div class="row" style="margin-top:10px"><button class="sbtn" id="elLoad">목소리 목록 불러오기</button><span class="hint" id="elMsg" style="margin:0"></span></div>
+    <label>ElevenLabs 목소리</label>
+    <select id="elSel"><option value="">(목록을 불러오세요)</option></select>
+    <label>ElevenLabs 목소리 ID (직접 입력 가능)</label>
+    <input type="text" data-s="elVoice" id="elVoiceIn" autocomplete="off">
+    <label>ElevenLabs 모델</label>
+    <select data-s="elModel"><option value="eleven_flash_v2_5">Flash v2.5 (빠름, 크레딧 절반)</option><option value="eleven_turbo_v2_5">Turbo v2.5</option><option value="eleven_multilingual_v2">Multilingual v2 (고품질, 느림)</option></select>
+    <p class="hint">키와 목소리가 모두 있으면 ElevenLabs로 말하고, 실패하면 아래 기기 내장 목소리로 자동 전환합니다. 음높이는 내장 목소리에만 적용됩니다.</p>
+    <label>기기 내장 목소리</label>
     <select id="voiceSel"></select>
     <label>볼륨 <span data-v="vol"></span></label><input type="range" data-s="vol" min="0.1" max="1" step="0.05">
     <label>속도 <span data-v="rate"></span></label><input type="range" data-s="rate" min="0.5" max="1.6" step="0.05">
@@ -260,7 +270,7 @@ const APP_NOTE=`<안내>…</안내> 안의 글은 앱이 알려주는 상황 �
 그 밖의 메시지는 음성 인식으로 받아 적은 아이의 말이야. 틀리게 적혔을 수 있어.`;
 
 /* ---------- 설정/저장 ---------- */
-const DEF={apiKey:'',model:'claude-haiku-5-5',voice:'',vol:1,rate:1,pitch:1.5,cam:true,maxMin:5,delay:5,child:'이솔',prompts:{}};
+const DEF={apiKey:'',model:'claude-haiku-5-5',elKey:'',elVoice:'',elModel:'eleven_flash_v2_5',voice:'',vol:1,rate:1,pitch:1.5,cam:true,maxMin:5,delay:5,child:'이솔',prompts:{}};
 let S=Object.assign({},DEF,JSON.parse(localStorage.getItem('hobi.settings')||'{}'));
 S.prompts=Object.assign({},DEFAULT_PROMPTS,S.prompts||{});
 const saveS=()=>localStorage.setItem('hobi.settings',JSON.stringify(S));
@@ -352,9 +362,44 @@ function refreshFaces(){FACES.forEach(f=>f.build());if($('#set').classList.conta
 /* ---------- TTS (speak 하나로 추상화: 나중에 클라우드 TTS로 교체 가능) ---------- */
 const voices=()=>('speechSynthesis' in window)?speechSynthesis.getVoices():[];
 const TTS={
-  _fin:null,_u:null,
-  // speak(text,{whisper,onstart,onend}) → 재생이 끝나면 resolve
-  speak(text,{whisper=false,onstart,onend}={}){
+  _fin:null,_u:null,gen:0,offUntil:0,_chain:Promise.resolve(),
+  // speak(text,{whisper,onstart,onend,pre}) → 재생이 끝나면 resolve
+  // ElevenLabs 키·목소리가 있으면 클라우드 목소리, 없거나 실패하면 기기 내장 TTS
+  async speak(text,{whisper=false,onstart,onend,pre}={}){
+    const gen=TTS.gen;
+    const p=pre!==undefined?pre:TTS.prefetch(text,whisper);
+    const buf=p?await p:null;
+    if(gen!==TTS.gen){onend&&onend();return;}            // 기다리는 사이 중단됨
+    if(!buf)return TTS._dev(text,{whisper,onstart,onend});
+    const a=audioCtx(),src=a.createBufferSource(),g=a.createGain();
+    src.buffer=buf;g.gain.value=clamp(S.vol*(whisper?0.5:1),0,1);src.connect(g);g.connect(a.destination);
+    return new Promise(res=>{
+      let done=false;
+      const fin=()=>{if(done)return;done=true;src.onended=null;try{src.stop()}catch(e){};try{g.disconnect()}catch(e){};
+        if(TTS._fin===fin)TTS._fin=null;onend&&onend();res();};
+      src.onended=fin;TTS._fin=fin;onstart&&onstart();src.start();
+    });
+  },
+  // 문장이 큐에 들어오는 즉시 음성을 미리 받아 둔다(문장 사이 끊김 최소화). 동시 요청 제한 때문에 순서대로.
+  prefetch(text,whisper){
+    if(!S.elKey||!S.elVoice||Date.now()<TTS.offUntil)return null;
+    const gen=TTS.gen;
+    const p=TTS._chain.then(()=>gen===TTS.gen&&Date.now()>=TTS.offUntil?TTS._el(text,whisper):null)
+      .catch(e=>{log('ElevenLabs 실패(내장 목소리로 대체): '+e.message);TTS.offUntil=Date.now()+300000;return null;});
+    TTS._chain=p;return p;
+  },
+  async _el(text,whisper){
+    const ctl=new AbortController(),to=setTimeout(()=>ctl.abort(),8000);
+    try{
+      const r=await fetch('https://api.elevenlabs.io/v1/text-to-speech/'+encodeURIComponent(S.elVoice)+'/stream?output_format=mp3_44100_64',{
+        method:'POST',signal:ctl.signal,headers:{'content-type':'application/json','xi-api-key':S.elKey},
+        body:JSON.stringify({text,model_id:S.elModel,language_code:'ko',
+          voice_settings:{stability:0.4,similarity_boost:0.8,speed:clamp(S.rate*(whisper?0.85:1),0.7,1.2)}})});
+      if(!r.ok)throw new Error(r.status+' '+(await r.text()).slice(0,200));
+      return await audioCtx().decodeAudioData(await r.arrayBuffer());
+    }finally{clearTimeout(to);}
+  },
+  _dev(text,{whisper=false,onstart,onend}={}){
     return new Promise(res=>{
       let started=false,done=false,wd,st;
       const start=()=>{if(started||done)return;started=true;onstart&&onstart();};
@@ -374,6 +419,7 @@ const TTS={
     });
   },
   stop(){
+    TTS.gen++;TTS._chain=Promise.resolve();
     if('speechSynthesis' in window&&(speechSynthesis.speaking||speechSynthesis.pending))speechSynthesis.cancel();
     if(TTS._fin)TTS._fin();
   }
@@ -492,13 +538,13 @@ function newTurn(c){
   if(callFace.timer||callFace.el.classList.contains('bounce'))callFace.stop();
   return g;
 }
-function say(c,text,whisper,expr){c.q.push({text,whisper,expr});pump(c);}
+function say(c,text,whisper,expr){c.q.push({text,whisper,expr,pre:TTS.prefetch(text,whisper)});pump(c);}
 async function pump(c){
   const gen=c.gen;if(c.pumping===gen)return;c.pumping=gen;
   while(c.q.length&&c===C&&gen===c.gen){
     const it=c.q.shift();
     stopRec(c);                                            // TTS 중에는 절대 듣지 않는다
-    await TTS.speak(it.text,{whisper:it.whisper,
+    await TTS.speak(it.text,{whisper:it.whisper,pre:it.pre,
       onstart:()=>{if(c===C&&gen===c.gen){setState('speak');callFace.talk(it.expr,it.whisper);}},
       onend:()=>{if(c===C&&gen===c.gen)callFace.stop();}});
   }
@@ -681,8 +727,22 @@ function fillVoices(){
 }
 $('#voiceSel').onchange=e=>{S.voice=e.target.value;saveS();};
 if('speechSynthesis' in window)speechSynthesis.onvoiceschanged=()=>{if($('#set').classList.contains('on'))fillVoices();};
-$('#ttsTest').onclick=()=>{TTS.stop();TTS.speak(`${nameVoc()} 안녕! 나 호비야!`);};
-$('#ttsTestW').onclick=()=>{TTS.stop();TTS.speak('쉿, 호비가 비밀 얘기 해줄게.',{whisper:true});};
+$('#elLoad').onclick=async()=>{
+  const msg=$('#elMsg');msg.textContent='불러오는 중…';
+  try{
+    const r=await fetch('https://api.elevenlabs.io/v1/voices',{headers:{'xi-api-key':S.elKey}});
+    if(!r.ok)throw new Error(r.status+' '+(await r.text()).slice(0,200));
+    const vs=(await r.json()).voices||[],sel=$('#elSel');
+    sel.innerHTML='<option value="">선택하세요</option>';
+    vs.forEach(v=>{const o=document.createElement('option');o.value=v.voice_id;const l=v.labels||{};
+      o.textContent=v.name+([l.gender,l.age,l.language].filter(Boolean).length?' ('+[l.gender,l.age,l.language].filter(Boolean).join(', ')+')':'');sel.appendChild(o);});
+    sel.value=S.elVoice;msg.textContent=vs.length+'개';
+  }catch(e){msg.textContent='실패 (오류 로그 확인)';log('ElevenLabs 목소리 목록 실패: '+e.message);renderLog();}
+};
+$('#elSel').onchange=e=>{if(!e.target.value)return;S.elVoice=e.target.value;$('#elVoiceIn').value=S.elVoice;saveS();};
+const ttsTestPrep=()=>{TTS.stop();TTS.offUntil=0;audioCtx();};
+$('#ttsTest').onclick=()=>{ttsTestPrep();TTS.speak(`${nameVoc()} 안녕! 나 호비야!`).then(renderLog);};
+$('#ttsTestW').onclick=()=>{ttsTestPrep();TTS.speak('쉿, 호비가 비밀 얘기 해줄게.',{whisper:true});};
 $('#setClose').onclick=()=>{TTS.stop();pvFace.reset();renderIdle();toIdle();};
 $('#firstSet').onclick=openSettings;
 
