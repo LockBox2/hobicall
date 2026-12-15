@@ -642,10 +642,10 @@ async function hobiTurn(userText,{endAfter=null,forceLoud=false}={}){
     // Haiku 5.5는 생각(thinking)이 기본으로 켜져 있어 느려지고 max_tokens를 잡아먹는다 → 끈다. 거부되면 빼고 한 번 더 시도.
     const call=noThink=>fetch('https://api.anthropic.com/v1/messages',{method:'POST',signal:ctl.signal,
       headers:{'content-type':'application/json','x-api-key':S.apiKey,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},
-      body:JSON.stringify({model:S.model,max_tokens:noThink?150:600,stream:true,system:buildSystem(),messages:c.msgs,...(noThink?{thinking:{type:'disabled'}}:{})})});
-    const wantOff=/haiku/i.test(S.model)&&!C_thinkRejected;
+      body:JSON.stringify({model:S.model,max_tokens:noThink?150:600,stream:true,system:buildSystem(),messages:c.msgs,...(noThink?{thinking:{type:/sonnet/i.test(S.model)?'between_tools':'disabled'}}:{})})});
+    const wantOff=/haiku|sonnet-5-5/i.test(S.model)&&C_thinkRejected!==S.model;   // Opus는 생각을 끌 수 없어 그대로 둔다
     let r=await call(wantOff);
-    if(!r.ok&&wantOff&&r.status===400){log('thinking 끄기 거부됨, 기본값으로 재시도: '+(await r.text()).slice(0,200));C_thinkRejected=true;r=await call(false);}
+    if(!r.ok&&wantOff&&r.status===400){log('thinking 끄기 거부됨, 기본값으로 재시도: '+(await r.text()).slice(0,200));C_thinkRejected=S.model;r=await call(false);}
     if(!r.ok)throw new Error('API '+r.status+' '+(await r.text()).slice(0,300));
     const rd=r.body.getReader(),dec=new TextDecoder();let sb='';
     for(;;){
