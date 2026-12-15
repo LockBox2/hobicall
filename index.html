@@ -510,7 +510,7 @@ function longPress(el,ms,fn){
 }
 
 /* ---------- 통화 ---------- */
-let C=null,camStream=null,tick=null;
+let C=null,camStream=null,tick=null,C_thinkRejected=false;
 const callEl=$('#call');
 function setState(s){if(!C)return;C.state=s;callEl.classList.toggle('listen',s==='listen');}
 const fmt=ms=>{const s=Math.floor(ms/1000);return String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0');};
@@ -639,9 +639,13 @@ async function hobiTurn(userText,{endAfter=null,forceLoud=false}={}){
   try{
     if(!S.apiKey)throw new Error('API 키가 설정되지 않음');
     const ctl=c.abort=new AbortController();
-    const r=await fetch('https://api.anthropic.com/v1/messages',{method:'POST',signal:ctl.signal,
+    // Haiku 5.5는 생각(thinking)이 기본으로 켜져 있어 느려지고 max_tokens를 잡아먹는다 → 끈다. 거부되면 빼고 한 번 더 시도.
+    const call=noThink=>fetch('https://api.anthropic.com/v1/messages',{method:'POST',signal:ctl.signal,
       headers:{'content-type':'application/json','x-api-key':S.apiKey,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},
-      body:JSON.stringify({model:S.model,max_tokens:150,stream:true,system:buildSystem(),messages:c.msgs})});
+      body:JSON.stringify({model:S.model,max_tokens:noThink?150:600,stream:true,system:buildSystem(),messages:c.msgs,...(noThink?{thinking:{type:'disabled'}}:{})})});
+    const wantOff=/haiku/i.test(S.model)&&!C_thinkRejected;
+    let r=await call(wantOff);
+    if(!r.ok&&wantOff&&r.status===400){log('thinking 끄기 거부됨, 기본값으로 재시도: '+(await r.text()).slice(0,200));C_thinkRejected=true;r=await call(false);}
     if(!r.ok)throw new Error('API '+r.status+' '+(await r.text()).slice(0,300));
     const rd=r.body.getReader(),dec=new TextDecoder();let sb='';
     for(;;){
