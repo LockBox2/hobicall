@@ -37,6 +37,11 @@ button{font:inherit;color:inherit;border:0;cursor:pointer}
 .face .ex.on{opacity:1}
 .face img{position:absolute;left:0;top:0;width:100%;height:100%;object-fit:cover;visibility:hidden;pointer-events:none}
 .face img.on{visibility:visible}
+.face video{position:absolute;left:0;top:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .15s linear;pointer-events:none}
+.face video.on{opacity:1}
+.vrow{display:flex;gap:8px;margin:0 0 14px 58px}
+.vrow button{flex:1;padding:8px 4px;border-radius:8px;background:#f0f0f0;border:1px dashed #bbb;font-size:12px;color:#666}
+.vrow button.has{border:1px solid #f0a030;background:#fff6e6;color:#333}
 .face.bounce{animation:bob .26s ease-in-out infinite alternate}
 .face.bounce.soft{animation:bobs .36s ease-in-out infinite alternate}
 @keyframes bob{to{transform:translateY(-2.6%) scale(1.012)}}
@@ -183,6 +188,7 @@ button{font:inherit;color:inherit;border:0;cursor:pointer}
     <div id="pvFace"></div>
     <div id="photoGrid"></div>
     <p class="hint">슬롯 순서: 입 다문 컷(필수) · 살짝 벌린 컷 · 크게 벌린 컷. 빈 슬롯을 누르면 사진 선택, 채워진 슬롯을 누르면 위치·확대 편집.</p>
+    <p class="hint">영상(선택): 3~6초짜리 정사각형 반복 영상을 올리면 사진 대신 재생됩니다. '말하는 영상'은 호비가 말할 때, '듣는 영상'은 듣고 있을 때. 해당 표정에 영상이 없으면 기본 표정의 영상을, 그것도 없으면 사진을 씁니다. 소리는 재생하지 않습니다.</p>
   </section>
 
   <section>
@@ -223,6 +229,7 @@ button{font:inherit;color:inherit;border:0;cursor:pointer}
   <div class="row"><button id="edCancel">취소</button><button id="edSave">저장</button></div>
 </div>
 <input type="file" id="file" accept="image/*" hidden>
+<input type="file" id="vfile" accept="video/*" hidden>
 
 <script>
 'use strict';
@@ -311,9 +318,9 @@ const tf=p=>`translate(${(p.x*100).toFixed(2)}%,${(p.y*100).toFixed(2)}%) scale(
 
 /* ---------- 얼굴 컴포넌트 ---------- */
 const FACES=[];
-function makeFace(el){
+function makeFace(el,useVideo){
   el.classList.add('face');
-  const f={el,expr:'base',timer:null,revert:null,imgs:{},divs:{}};
+  const f={el,expr:'base',timer:null,revert:null,imgs:{},divs:{},vids:{}};
   f.build=()=>{
     el.innerHTML='';
     f.ph=document.createElement('div');f.ph.className='ph';f.ph.textContent='호비';el.appendChild(f.ph);
@@ -324,8 +331,17 @@ function makeFace(el){
         f.imgs[e][i]=im;}
       el.appendChild(d);f.divs[e]=d;
     }
+    f.vids={};
+    if(useVideo)for(const e of EXPRS)for(const k of ['vt','vi']){const p=PH[e+'_'+k];if(!p)continue;
+      const v=document.createElement('video');v.src=p.url;v.muted=true;v.loop=true;v.playsInline=true;v.preload='auto';v.disablePictureInPicture=true;
+      el.appendChild(v);f.vids[e+'_'+k]=v;}
     f.show(f.expr,0);
   };
+  // 영상: 해당 표정 → 기본 표정 순으로 찾는다. 없으면 null(사진 사용)
+  f.vid=(k,e)=>f.vids[e+'_'+k]||f.vids['base_'+k]||null;
+  f.setVid=v=>{for(const k in f.vids){const x=f.vids[k];x.classList.toggle('on',x===v);if(x!==v)x.pause();}
+    if(v){const p=v.play();p&&p.catch(()=>{});}};
+  f.pauseAll=()=>{for(const k in f.vids){f.vids[k].pause();f.vids[k].classList.remove('on');}};
   f.resolve=e=>f.imgs[e]&&f.imgs[e][0]?e:(f.imgs.base&&f.imgs.base[0]?'base':null);
   f.show=(e,i)=>{
     const r=f.resolve(e);
@@ -336,6 +352,7 @@ function makeFace(el){
   f.talk=(e,whisper)=>{
     clearTimeout(f.timer);clearTimeout(f.revert);el.classList.remove('bounce','soft');
     f.expr=e;f.show(e,0);
+    const tv=f.vid('vt',e);f.setVid(tv);if(tv)return;        // 말하는 영상이 있으면 그걸 재생
     const r=f.resolve(e);const frames=[0];
     if(r){if(f.imgs[r][1])frames.push(1);if(f.imgs[r][2]&&!whisper)frames.push(2);}
     if(frames.length===1){el.classList.add('bounce');if(whisper)el.classList.add('soft');return;}
@@ -352,13 +369,14 @@ function makeFace(el){
     step();
   };
   f.stop=()=>{
-    clearTimeout(f.timer);f.timer=null;el.classList.remove('bounce','soft');f.show(f.expr,0);
-    clearTimeout(f.revert);f.revert=setTimeout(()=>{f.expr='base';f.show('base',0);},3000);
+    clearTimeout(f.timer);f.timer=null;el.classList.remove('bounce','soft');f.show(f.expr,0);f.setVid(f.vid('vi',f.expr));
+    clearTimeout(f.revert);f.revert=setTimeout(()=>{f.expr='base';f.show('base',0);f.setVid(f.vid('vi','base'));},3000);
   };
-  f.reset=()=>{clearTimeout(f.timer);clearTimeout(f.revert);el.classList.remove('bounce','soft');f.expr='base';f.show('base',0);};
+  f.reset=()=>{clearTimeout(f.timer);clearTimeout(f.revert);el.classList.remove('bounce','soft');f.expr='base';f.show('base',0);f.setVid(f.vid('vi','base'));};
   f.build();FACES.push(f);return f;
 }
 function refreshFaces(){FACES.forEach(f=>f.build());if($('#set').classList.contains('on'))renderGrid();}
+const VID_KO={vt:'말하는 영상',vi:'듣는 영상'};
 
 /* ---------- TTS (speak 하나로 추상화: 나중에 클라우드 TTS로 교체 가능) ---------- */
 const voices=()=>('speechSynthesis' in window)?speechSynthesis.getVoices():[];
@@ -538,7 +556,7 @@ function newTurn(c){
   if(c.onInterrupt){c.onInterrupt();c.onInterrupt=null;}
   stopRec(c);c.q=[];
   const g=++c.gen;TTS.stop();
-  if(callFace.timer||callFace.el.classList.contains('bounce'))callFace.stop();
+  if(callFace.timer||callFace.el.classList.contains('bounce')||C&&C.state==='speak')callFace.stop();
   return g;
 }
 function say(c,text,whisper,expr){
@@ -704,7 +722,7 @@ function endCall(reason){
   const c=C;if(!c)return;
   C=null;clearInterval(tick);
   if(c.abort){try{c.abort.abort()}catch(e){}}
-  stopRec(c);c.q=[];c.gen++;TTS.stop();callFace.reset();stopCam();callEl.classList.remove('listen');
+  stopRec(c);c.q=[];c.gen++;TTS.stop();callFace.reset();callFace.pauseAll();stopCam();callEl.classList.remove('listen');
   const dur=Date.now()-c.start;
   try{const h=JSON.parse(localStorage.getItem('hobi.history')||'[]');
     h.unshift({ts:c.start,sits:c.sits.map(k=>SIT[k].ko),dur,end:reason,lines:c.lines});
@@ -718,7 +736,7 @@ function endCall(reason){
 function openSettings(){
   cancelPending();show('set');
   document.querySelectorAll('[data-s]').forEach(el=>{const k=el.dataset.s;if(el.type==='checkbox')el.checked=!!S[k];else el.value=S[k];});
-  updVals();fillVoices();renderGrid();renderPrompts();renderHist();renderLog();
+  updVals();fillVoices();renderGrid();renderPrompts();renderHist();renderLog();pvFace.reset();
 }
 function updVals(){document.querySelectorAll('[data-v]').forEach(el=>el.textContent=(+S[el.dataset.v]).toFixed(2));}
 document.querySelectorAll('[data-s]').forEach(el=>{
@@ -753,7 +771,7 @@ $('#elSel').onchange=e=>{if(!e.target.value)return;S.elVoice=e.target.value;$('#
 const ttsTestPrep=()=>{TTS.stop();TTS.offUntil=0;audioCtx();};
 $('#ttsTest').onclick=()=>{ttsTestPrep();TTS.speak(`${nameVoc()} 안녕! 나 호비야!`).then(renderLog);};
 $('#ttsTestW').onclick=()=>{ttsTestPrep();TTS.speak('쉿, 호비가 비밀 얘기 해줄게.',{whisper:true});};
-$('#setClose').onclick=()=>{TTS.stop();pvFace.reset();renderIdle();toIdle();};
+$('#setClose').onclick=()=>{TTS.stop();pvFace.reset();pvFace.pauseAll();renderIdle();toIdle();};
 $('#firstSet').onclick=openSettings;
 
 function renderGrid(){
@@ -771,6 +789,12 @@ function renderGrid(){
     const b=document.createElement('button');b.className='sbtn';b.textContent='미리보기';
     b.onclick=()=>{pvFace.talk(e,false);clearTimeout(pvFace.pv);pvFace.pv=setTimeout(()=>pvFace.stop(),3000);};
     row.appendChild(b);g.appendChild(row);
+    const vr=document.createElement('div');vr.className='vrow';
+    for(const k of ['vt','vi']){const key=e+'_'+k,has=!!PH[key],vb=document.createElement('button');
+      vb.textContent=(has?'✓ ':'＋ ')+VID_KO[k];vb.classList.toggle('has',has);
+      vb.onclick=async()=>{if(has){if(confirm(`${EXPR_KO[e]} · ${VID_KO[k]}을 삭제할까요?`))await delPhoto(key);}else{E.vkey=key;vfileIn.value='';vfileIn.click();}};
+      vr.appendChild(vb);}
+    g.appendChild(vr);
   }
 }
 function renderPrompts(){
@@ -810,6 +834,13 @@ fileIn.onchange=async()=>{
     if($('#ed').classList.contains('on')&&E.e===e&&E.i===i){if(E.tmpUrl)URL.revokeObjectURL(E.tmpUrl);E.blob=blob;E.tmpUrl=URL.createObjectURL(blob);E.x=0;E.y=0;E.s=1;edApply();}
     else openEditor(e,i,blob);
   }catch(err){log('사진 읽기 실패: '+err.message);alert('사진을 읽지 못했어요.');}
+};
+const vfileIn=$('#vfile');
+vfileIn.onchange=async()=>{
+  const f=vfileIn.files[0];if(!f||!E.vkey)return;
+  if(f.size>40*1024*1024){alert('영상이 너무 커요. 40MB 이하의 짧은 영상을 올려 주세요.');return;}
+  try{await putPhoto(E.vkey,{blob:f,x:0,y:0,s:1,url:URL.createObjectURL(f)});pvFace.reset();}
+  catch(err){log('영상 저장 실패: '+err.message);alert('영상을 저장하지 못했어요.');}
 };
 async function shrink(file){
   const bmp=await createImageBitmap(file);const k=Math.min(1,1200/Math.max(bmp.width,bmp.height));
@@ -856,7 +887,7 @@ $('#edSave').onclick=async()=>{
 })();
 
 /* ---------- 초기화 ---------- */
-const ringFace=makeFace($('#ringFace')),callFace=makeFace($('#callFace')),pvFace=makeFace($('#pvFace'));
+const ringFace=makeFace($('#ringFace')),callFace=makeFace($('#callFace'),true),pvFace=makeFace($('#pvFace'),true);
 renderIdle();
 longPress($('#corner'),3000,openSettings);
 $('#accept').onclick=answer;
