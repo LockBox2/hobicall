@@ -27,6 +27,7 @@ button{font:inherit;color:inherit;border:0;cursor:pointer}
 #corner{position:fixed;top:0;right:0;width:76px;height:76px;touch-action:none}
 #pcorner{touch-action:none}
 #firstSet{display:none;padding:12px 22px;border-radius:10px;background:#555;color:#fff;font-size:16px}
+#firstSet.quiet{background:none;color:#999;font-size:14px;border:1px solid #ccc;padding:10px 20px}
 
 /* 얼굴 */
 .face{position:relative;border-radius:50%;overflow:hidden;background:#ffd76a;flex:none}
@@ -462,7 +463,8 @@ const SIT={
 };
 let curDelay=+S.delay,pendingTO=null,pendingIV=null,pendingSit=null;
 function renderIdle(){
-  $('#firstSet').style.display=S.apiKey?'none':'block';   // 키가 없을 때만 보이는 설정 버튼
+  const fs=$('#firstSet');fs.style.display='block';        // 설정 버튼은 항상 표시(키가 있으면 작고 흐리게)
+  fs.textContent=S.apiKey?'설정':'설정 열기 (API 키 입력)';fs.classList.toggle('quiet',!!S.apiKey);
   $('#sits').innerHTML='';
   for(const k in SIT){const b=document.createElement('button');b.textContent=SIT[k].ko;b.onclick=()=>schedule(k);$('#sits').appendChild(b);}
   $('#delays').innerHTML='';
