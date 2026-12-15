@@ -586,7 +586,11 @@ async function hobiTurn(userText,{endAfter=null,forceLoud=false}={}){
   c.streamDone=false;c.endAfter=endAfter;setState('think');
   pushUser(c,userText);
   let expr='base',whisper=c.whisper&&!forceLoud,head=true,buf='',full='';
-  const emit=s=>{s=cleanText(s);if(!s||!/[\p{L}\p{N}]/u.test(s))return;full+=(full?' ':'')+s;say(c,s,whisper,expr);};
+  // 클라우드 목소리는 문장마다 따로 만들면 톤이 달라져서, 대답 전체를 한 번에 합성한다(내장 목소리는 문장 단위로 바로 재생)
+  const cloud=!!(S.elKey&&S.elVoice&&Date.now()>=TTS.offUntil);let held='';
+  const flush=()=>{if(held){const h=held;held='';say(c,h,whisper,expr);}};
+  const emit=s=>{s=cleanText(s);if(!s||!/[\p{L}\p{N}]/u.test(s))return;full+=(full?' ':'')+s;
+    if(cloud)held+=(held?' ':'')+s;else say(c,s,whisper,expr);};
   const feed=(t,final)=>{
     buf+=t;
     if(head){
@@ -607,7 +611,7 @@ async function hobiTurn(userText,{endAfter=null,forceLoud=false}={}){
     }
     let m;const re=/[.!?~\n]+(?=[^.!?~\n])/;
     while((m=re.exec(buf))){const e=m.index+m[0].length;emit(buf.slice(0,e));buf=buf.slice(e);}
-    if(final){emit(buf);buf='';}
+    if(final){emit(buf);buf='';flush();}
   };
   c.onInterrupt=()=>{if(full)pushAsst(c,full);};
   const finish=()=>{
@@ -641,7 +645,7 @@ async function hobiTurn(userText,{endAfter=null,forceLoud=false}={}){
     finish();
   }catch(e){
     if(c!==C||gen!==c.gen||e.name==='AbortError')return;
-    if(full){log('응답 도중 오류(일부만 재생): '+e.message);finish();return;}
+    if(full){log('응답 도중 오류(일부만 재생): '+e.message);flush();finish();return;}
     c.onInterrupt=null;
     fail('Claude 호출 실패: '+e.message);
   }
