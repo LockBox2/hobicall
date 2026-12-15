@@ -24,7 +24,9 @@ button{font:inherit;color:inherit;border:0;cursor:pointer}
 #delays button{flex:1;padding:12px 0;background:#f7f7f7;font-size:16px;color:#666}
 #delays button.on{background:#d9d9d9;color:#222;font-weight:600}
 #idleMsg{height:24px;font-size:14px;color:#888}
-#corner{position:fixed;top:0;right:0;width:76px;height:76px}
+#corner{position:fixed;top:0;right:0;width:76px;height:76px;touch-action:none}
+#pcorner{touch-action:none}
+#firstSet{display:none;padding:12px 22px;border-radius:10px;background:#555;color:#fff;font-size:16px}
 
 /* 얼굴 */
 .face{position:relative;border-radius:50%;overflow:hidden;background:#ffd76a;flex:none}
@@ -115,6 +117,7 @@ button{font:inherit;color:inherit;border:0;cursor:pointer}
   <div id="sits"></div>
   <div id="delays"></div>
   <div id="idleMsg"></div>
+  <button id="firstSet">설정 열기 (API 키 입력)</button>
   <div id="corner"></div>
 </div>
 
@@ -413,6 +416,7 @@ const SIT={
 };
 let curDelay=+S.delay,pendingTO=null,pendingIV=null,pendingSit=null;
 function renderIdle(){
+  $('#firstSet').style.display=S.apiKey?'none':'block';   // 키가 없을 때만 보이는 설정 버튼
   $('#sits').innerHTML='';
   for(const k in SIT){const b=document.createElement('button');b.textContent=SIT[k].ko;b.onclick=()=>schedule(k);$('#sits').appendChild(b);}
   $('#delays').innerHTML='';
@@ -679,7 +683,8 @@ $('#voiceSel').onchange=e=>{S.voice=e.target.value;saveS();};
 if('speechSynthesis' in window)speechSynthesis.onvoiceschanged=()=>{if($('#set').classList.contains('on'))fillVoices();};
 $('#ttsTest').onclick=()=>{TTS.stop();TTS.speak(`${nameVoc()} 안녕! 나 호비야!`);};
 $('#ttsTestW').onclick=()=>{TTS.stop();TTS.speak('쉿, 호비가 비밀 얘기 해줄게.',{whisper:true});};
-$('#setClose').onclick=()=>{TTS.stop();pvFace.reset();toIdle();};
+$('#setClose').onclick=()=>{TTS.stop();pvFace.reset();renderIdle();toIdle();};
+$('#firstSet').onclick=openSettings;
 
 function renderGrid(){
   const g=$('#photoGrid');g.innerHTML='';
