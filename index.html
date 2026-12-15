@@ -168,7 +168,7 @@ button{font:inherit;color:inherit;border:0;cursor:pointer}
     <label>ElevenLabs 목소리 ID (직접 입력 가능)</label>
     <input type="text" data-s="elVoice" id="elVoiceIn" autocomplete="off">
     <label>ElevenLabs 모델</label>
-    <select data-s="elModel"><option value="eleven_flash_v2_5">Flash v2.5 (빠름, 크레딧 절반)</option><option value="eleven_turbo_v2_5">Turbo v2.5</option><option value="eleven_multilingual_v2">Multilingual v2 (고품질, 느림)</option></select>
+    <select data-s="elModel"><option value="eleven_flash_v2_5">Flash v2.5 (빠름, 크레딧 절반)</option><option value="eleven_turbo_v2_5">Turbo v2.5</option><option value="eleven_multilingual_v2">Multilingual v2 (고품질, 느림)</option><option value="eleven_v3">v3 (표현력 최고, 가장 느림 · 실험)</option></select>
     <p class="hint">키와 목소리가 모두 있으면 ElevenLabs로 말하고, 실패하면 아래 기기 내장 목소리로 자동 전환합니다. 음높이는 내장 목소리에만 적용됩니다.</p>
     <label>기기 내장 목소리</label>
     <select id="voiceSel"></select>
@@ -382,19 +382,20 @@ const TTS={
     });
   },
   // 문장이 큐에 들어오는 즉시 음성을 미리 받아 둔다(문장 사이 끊김 최소화). 동시 요청 제한 때문에 순서대로.
-  prefetch(text,whisper){
+  prefetch(text,whisper,prev){
     if(!S.elKey||!S.elVoice||Date.now()<TTS.offUntil)return null;
     const gen=TTS.gen;
-    const p=TTS._chain.then(()=>gen===TTS.gen&&Date.now()>=TTS.offUntil?TTS._el(text,whisper):null)
+    const p=TTS._chain.then(()=>gen===TTS.gen&&Date.now()>=TTS.offUntil?TTS._el(text,whisper,prev):null)
       .catch(e=>{log('ElevenLabs 실패(내장 목소리로 대체): '+e.message);TTS.offUntil=Date.now()+300000;return null;});
     TTS._chain=p;return p;
   },
-  async _el(text,whisper){
+  async _el(text,whisper,prev){
     const ctl=new AbortController(),to=setTimeout(()=>ctl.abort(),8000);
     try{
       const r=await fetch('https://api.elevenlabs.io/v1/text-to-speech/'+encodeURIComponent(S.elVoice)+'/stream?output_format=mp3_44100_64',{
         method:'POST',signal:ctl.signal,headers:{'content-type':'application/json','xi-api-key':S.elKey},
         body:JSON.stringify({text,model_id:S.elModel,language_code:'ko',
+          ...(prev&&S.elModel!=='eleven_v3'?{previous_text:prev}:{}),   // 앞 문장을 알려 줘서 억양이 이어지게
           voice_settings:{stability:0.4,similarity_boost:0.8,speed:clamp(S.rate*(whisper?0.85:1),0.7,1.2)}})});
       if(!r.ok)throw new Error(r.status+' '+(await r.text()).slice(0,200));
       return await audioCtx().decodeAudioData(await r.arrayBuffer());
@@ -540,7 +541,10 @@ function newTurn(c){
   if(callFace.timer||callFace.el.classList.contains('bounce'))callFace.stop();
   return g;
 }
-function say(c,text,whisper,expr){c.q.push({text,whisper,expr,pre:TTS.prefetch(text,whisper)});pump(c);}
+function say(c,text,whisper,expr){
+  const prev=c.sayGen===c.gen?c.sayPrev:'';c.sayGen=c.gen;c.sayPrev=(prev?prev+' ':'')+text;
+  c.q.push({text,whisper,expr,pre:TTS.prefetch(text,whisper,prev)});pump(c);
+}
 async function pump(c){
   const gen=c.gen;if(c.pumping===gen)return;c.pumping=gen;
   while(c.q.length&&c===C&&gen===c.gen){
