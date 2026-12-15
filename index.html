@@ -159,8 +159,7 @@ button{font:inherit;color:inherit;border:0;cursor:pointer}
     <label>API 키 (이 기기에만 저장)</label>
     <input type="password" data-s="apiKey" autocomplete="off" placeholder="sk-ant-...">
     <label>모델</label>
-    <input type="text" data-s="model" list="models">
-    <datalist id="models"><option>claude-haiku-5-5</option><option>claude-sonnet-5-5</option><option>claude-opus-5-5</option></datalist>
+    <select data-s="model"><option value="claude-haiku-5-5">Haiku 5.5 (가장 빠름, 기본)</option><option value="claude-sonnet-5-5">Sonnet 5.5 (더 똑똑함, 조금 느림)</option><option value="claude-opus-5-5">Opus 5.5 (가장 느림)</option></select>
   </section>
 
   <section>
@@ -739,7 +738,9 @@ function endCall(reason){
 /* ---------- 설정 화면 ---------- */
 function openSettings(){
   cancelPending();show('set');
-  document.querySelectorAll('[data-s]').forEach(el=>{const k=el.dataset.s;if(el.type==='checkbox')el.checked=!!S[k];else el.value=S[k];});
+  document.querySelectorAll('[data-s]').forEach(el=>{const k=el.dataset.s;if(el.type==='checkbox')el.checked=!!S[k];else{
+    if(el.tagName==='SELECT'&&![...el.options].some(o=>o.value===String(S[k]))){const o=document.createElement('option');o.value=o.textContent=S[k];el.appendChild(o);}
+    el.value=S[k];}});
   updVals();fillVoices();renderGrid();renderPrompts();renderHist();renderLog();pvFace.reset();
 }
 function updVals(){document.querySelectorAll('[data-v]').forEach(el=>el.textContent=(+S[el.dataset.v]).toFixed(2));}
