@@ -213,6 +213,8 @@ button{font:inherit;color:inherit;border:0;cursor:pointer}
   </section>
 
   <section>
+    <h3>최근 응답 지연</h3>
+    <pre id="latBox" style="white-space:pre-wrap;font-size:11px;background:#f3f3f3;padding:8px;border-radius:8px;max-height:160px;overflow:auto;margin:0 0 14px"></pre>
     <h3>오류 로그</h3>
     <pre id="logBox"></pre>
     <button class="sbtn" id="logClear" style="margin-top:10px">로그 지우기</button>
@@ -389,6 +391,10 @@ const TTS={
     const buf=p?await p:null;
     if(gen!==TTS.gen){onend&&onend();return;}            // 기다리는 사이 중단됨
     if(!buf)return TTS._dev(text,{whisper,onstart,onend});
+    if(buf.body){   // 스트리밍 응답
+      if(await TTS._playStream(buf,{whisper,onstart,onend,gen}))return;
+      return TTS._dev(text,{whisper,onstart,onend});
+    }
     const a=audioCtx(),src=a.createBufferSource(),g=a.createGain();
     src.buffer=buf;g.gain.value=clamp(S.vol*(whisper?0.5:1),0,1);src.connect(g);g.connect(a.destination);
     return new Promise(res=>{
@@ -406,17 +412,69 @@ const TTS={
       .catch(e=>{log('ElevenLabs 실패(내장 목소리로 대체): '+e.message);TTS.offUntil=Date.now()+300000;return null;});
     TTS._chain=p;return p;
   },
+  // PCM으로 받아서 도착하는 대로 재생(첫소리가 빨리 남). PCM이 거부되면 mp3를 통째로 받아 재생.
   async _el(text,whisper,prev){
-    const ctl=new AbortController(),to=setTimeout(()=>ctl.abort(),8000);
-    try{
-      const r=await fetch('https://api.elevenlabs.io/v1/text-to-speech/'+encodeURIComponent(S.elVoice)+'/stream?output_format=mp3_44100_64',{
+    const open=async fmt=>{
+      const ctl=new AbortController(),to=setTimeout(()=>ctl.abort(),8000);
+      try{return await fetch('https://api.elevenlabs.io/v1/text-to-speech/'+encodeURIComponent(S.elVoice)+'/stream?output_format='+fmt,{
         method:'POST',signal:ctl.signal,headers:{'content-type':'application/json','xi-api-key':S.elKey},
         body:JSON.stringify({text,model_id:S.elModel,language_code:'ko',
           ...(prev&&S.elModel!=='eleven_v3'?{previous_text:prev}:{}),   // 앞 문장을 알려 줘서 억양이 이어지게
           voice_settings:{stability:0.4,similarity_boost:0.8,speed:clamp(S.rate*(whisper?0.85:1),0.7,1.2)}})});
-      if(!r.ok)throw new Error(r.status+' '+(await r.text()).slice(0,200));
-      return await audioCtx().decodeAudioData(await r.arrayBuffer());
-    }finally{clearTimeout(to);}
+      }finally{clearTimeout(to);}
+    };
+    if(!TTS.noPcm){
+      const r=await open('pcm_24000');
+      if(r.ok&&r.body)return r;
+      const msg=r.status+' '+(await r.text()).slice(0,200);
+      if(![400,403,422].includes(r.status))throw new Error(msg);
+      log('PCM 스트리밍 거부, mp3 방식으로 전환: '+msg);TTS.noPcm=true;
+    }
+    const r=await open('mp3_44100_64');
+    if(!r.ok)throw new Error(r.status+' '+(await r.text()).slice(0,200));
+    return await audioCtx().decodeAudioData(await r.arrayBuffer());
+  },
+  // 16비트 PCM 스트림을 조각조각 이어 붙여 재생. 소리가 하나도 안 났으면 false(내장 목소리로 대체)
+  _playStream(resp,{whisper,onstart,onend,gen}){
+    return new Promise(res=>{
+      const a=audioCtx(),g=a.createGain();g.gain.value=clamp(S.vol*(whisper?0.5:1),0,1);g.connect(a.destination);
+      const rd=resp.body.getReader(),srcs=[];let done=false,started=false,t=0,left=null,pend=[],pendN=0,stall;
+      const fin=()=>{if(done)return;done=true;clearTimeout(stall);try{rd.cancel()}catch(e){}
+        srcs.forEach(x=>{try{x.stop()}catch(e){}});setTimeout(()=>{try{g.disconnect()}catch(e){}},60);
+        if(TTS._fin===fin)TTS._fin=null;
+        if(started||gen!==TTS.gen){onend&&onend();res(true);}else res(false);};
+      TTS._fin=fin;
+      const flush=()=>{
+        if(!pendN)return;
+        const f=new Float32Array(pendN);let o=0;for(const c of pend){f.set(c,o);o+=c.length;}pend=[];pendN=0;
+        const b=a.createBuffer(1,f.length,24000);b.getChannelData(0).set(f);
+        const x=a.createBufferSource();x.buffer=b;x.connect(g);
+        const at=Math.max(t,a.currentTime+0.03);x.start(at);t=at+b.duration;srcs.push(x);
+        if(!started){started=true;onstart&&onstart();}
+      };
+      const push=u8=>{
+        if(left){const m=new Uint8Array(left.length+u8.length);m.set(left);m.set(u8,left.length);u8=m;left=null;}
+        const n=u8.length>>1;if(u8.length&1)left=u8.slice(n*2);
+        if(!n)return;
+        const dv=new DataView(u8.buffer,u8.byteOffset,n*2),f=new Float32Array(n);
+        for(let k=0;k<n;k++)f[k]=dv.getInt16(k*2,true)/32768;
+        pend.push(f);pendN+=n;
+        if(pendN>=(started?2400:4800))flush();           // 처음엔 0.2초 분량을 모아서 시작
+      };
+      const tail=()=>setTimeout(fin,started?Math.max(0,(t-a.currentTime)*1000)+60:0);
+      (async()=>{
+        try{
+          for(;;){
+            stall=setTimeout(()=>{log('ElevenLabs 스트림이 멈춤');fin();},8000);
+            const {done:d,value}=await rd.read();clearTimeout(stall);
+            if(done)return;
+            if(d)break;
+            push(value);
+          }
+          flush();tail();
+        }catch(e){if(!done){log('ElevenLabs 스트림 오류: '+e.message);flush();tail();}}
+      })();
+    });
   },
   _dev(text,{whisper=false,onstart,onend}={}){
     return new Promise(res=>{
@@ -514,6 +572,13 @@ const callEl=$('#call');
 function setState(s){if(!C)return;C.state=s;callEl.classList.toggle('listen',s==='listen');}
 const fmt=ms=>{const s=Math.floor(ms/1000);return String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0');};
 
+// 응답 지연 기록(설정 화면에서 확인): 아이 말이 인식된 뒤 첫 글자 / 글 완성 / 소리 시작까지 걸린 시간
+function recLat(l){
+  const sec=v=>v?((v-l.t0)/1000).toFixed(1)+'초':'-',cloud=S.elKey&&S.elVoice&&Date.now()>=TTS.offUntil;
+  try{const a=JSON.parse(localStorage.getItem('hobi.lat')||'[]');
+    a.push(`${new Date().toLocaleTimeString('ko-KR')}  첫글자 ${sec(l.first)} · 글완성 ${sec(l.done)} · 소리 ${sec(performance.now())}  (${S.model.replace('claude-','')} / ${cloud?S.elModel.replace('eleven_',''):'내장'})`);
+    localStorage.setItem('hobi.lat',JSON.stringify(a.slice(-20)));}catch(e){}
+}
 function buildSystem(){
   return PROMPT_SECTIONS.map(([k,t])=>`# ${t}\n${S.prompts[k]||''}`).join('\n\n')+`\n\n# 앱 안내\n${APP_NOTE}`;
 }
@@ -568,7 +633,7 @@ async function pump(c){
     const it=c.q.shift();
     stopRec(c);                                            // TTS 중에는 절대 듣지 않는다
     await TTS.speak(it.text,{whisper:it.whisper,pre:it.pre,
-      onstart:()=>{if(c===C&&gen===c.gen){setState('speak');callFace.talk(it.expr,it.whisper);}},
+      onstart:()=>{if(c===C&&gen===c.gen){setState('speak');callFace.talk(it.expr,it.whisper);if(c.lat){recLat(c.lat);c.lat=null;}}},
       onend:()=>{if(c===C&&gen===c.gen)callFace.stop();}});
   }
   if(c.pumping===gen)c.pumping=-1;
@@ -601,6 +666,7 @@ async function hobiTurn(userText,{endAfter=null,forceLoud=false}={}){
   const c=C;if(!c)return;
   const gen=newTurn(c);
   c.streamDone=false;c.endAfter=endAfter;setState('think');
+  const lat=c.lat={t0:performance.now(),first:0,done:0};
   pushUser(c,userText);
   let expr='base',whisper=c.whisper&&!forceLoud,head=true,buf='',full='';
   // 클라우드 목소리는 문장마다 따로 만들면 톤이 달라져서, 대답 전체를 한 번에 합성한다(내장 목소리는 문장 단위로 바로 재생)
@@ -609,6 +675,7 @@ async function hobiTurn(userText,{endAfter=null,forceLoud=false}={}){
   const emit=s=>{s=cleanText(s);if(!s||!/[\p{L}\p{N}]/u.test(s))return;full+=(full?' ':'')+s;
     if(cloud)held+=(held?' ':'')+s;else say(c,s,whisper,expr);};
   const feed=(t,final)=>{
+    if(t&&!lat.first)lat.first=performance.now();
     buf+=t;
     if(head){
       for(;;){
@@ -632,7 +699,7 @@ async function hobiTurn(userText,{endAfter=null,forceLoud=false}={}){
   };
   c.onInterrupt=()=>{if(full)pushAsst(c,full);};
   const finish=()=>{
-    c.onInterrupt=null;pushAsst(c,full);c.errors=0;c.streamDone=true;
+    lat.done=performance.now();c.onInterrupt=null;pushAsst(c,full);c.errors=0;c.streamDone=true;
     if(c.pumping!==gen&&!c.q.length)afterSpeak(c);
   };
   try{
@@ -709,8 +776,10 @@ function onHeard(text){
 function noSpeech(){
   const c=C;if(!c)return;
   c.noSpeech++;
-  if(c.noSpeech>=2)sayLocal(`호비 이제 가야 해! ${nameVoc()} 안녕~`,{expr:'smile',endAfter:'done'});
-  else sayLocal(`${nameVoc()}, 호비 말 들려?`,{expr:'base',whisper:c.whisper});
+  // 아이 목소리가 작아 인식이 안 되는 일이 잦다 → 처음 두 번은 못 들었다고 하지 않고 호비가 자연스럽게 이어간다
+  if(c.noSpeech>=4)sayLocal(`호비 이제 가야 해! ${nameVoc()} 안녕~`,{expr:'smile',endAfter:'done'});
+  else if(c.noSpeech===3)sayLocal(`${nameVoc()}, 호비 말 들려?`,{expr:'base',whisper:c.whisper});
+  else hobiTurn(`<안내>${nameI()} 대답이 들리지 않았어. 목소리가 작아서 못 들었을 수도 있어. 안 들린다는 말이나 대답하라는 말은 하지 말고, 대답이 없어도 괜찮게 자연스럽게 이야기를 이어가. 고개를 끄덕이거나 행동으로 보여줄 수 있는 쉬운 말을 걸어도 좋아.</안내>`);
 }
 function interrupt(){   // 화면 탭: 호비 말을 끊고 바로 듣기
   const c=C;if(!c||c.endAfter||c.state==='listen')return;
@@ -826,8 +895,8 @@ function renderHist(){
   });
 }
 $('#histClear').onclick=()=>{if(confirm('통화 기록을 모두 삭제할까요?')){localStorage.removeItem('hobi.history');renderHist();}};
-function renderLog(){$('#logBox').textContent=JSON.parse(localStorage.getItem('hobi.log')||'[]').slice().reverse().join('\n')||'(없음)';}
-$('#logClear').onclick=()=>{localStorage.removeItem('hobi.log');renderLog();};
+function renderLog(){$('#latBox').textContent=JSON.parse(localStorage.getItem('hobi.lat')||'[]').slice().reverse().join('\n')||'(통화를 하면 여기에 기록됩니다)';$('#logBox').textContent=JSON.parse(localStorage.getItem('hobi.log')||'[]').slice().reverse().join('\n')||'(없음)';}
+$('#logClear').onclick=()=>{localStorage.removeItem('hobi.log');localStorage.removeItem('hobi.lat');renderLog();};
 
 /* ---------- 정렬 편집기 ---------- */
 const E={};const fileIn=$('#file');
