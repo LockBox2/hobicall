@@ -1,1 +1,8 @@
 .claude/
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.mp4
+*.webm
+*.mov
